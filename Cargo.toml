@@ -1,0 +1,15 @@
+[package]
+name = "cr2hdr"
+version = "0.1.0"
+edition = "2024"
+description = "Camera raw (CR2) to linear OpenEXR, with raw-domain HDR merging of exposure brackets"
+repository = "https://github.com/ikatson/cr2hdr"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+exr = "1.74.3"
+glob = "0.3.4"
+kamadak-exif = "0.6.2"
+rawloader = "0.37.2"
+rayon = "1.12.0"
