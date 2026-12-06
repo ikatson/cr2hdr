@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Camera raw (CR2) to linear OpenEXR, with raw-domain HDR merging of exposure brackets"
 repository = "https://github.com/ikatson/cr2hdr"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 anyhow = "1.0.105"

@@ -1,6 +1,6 @@
 //! White balance and camera RGB -> linear Rec.709.
 
-use crate::frame::{Bayer, Frame};
+use crate::frame::Frame;
 use anyhow::{bail, Result};
 use rawloader::RawImage;
 use rayon::prelude::*;
@@ -27,22 +27,18 @@ pub fn white_balance(meta: &RawImage, user: Option<&[f32]>) -> [f32; 3] {
     wb.map(|v| v / g)
 }
 
-/// Output level at which white-balanced data is clipped. The shortest frame clips each color at
+/// A frame's neutral clip level, in white-balanced output units. The frame clips each color at
 /// `sat - black`; after white balance, anything at or above the lowest of those levels is clipped
-/// data whose real color is unknown. Clamping all channels there keeps blown highlights neutral.
-pub fn neutral_clip_level(shortest: &Frame, scale: f32, rel_exposure: f32, wb: [f32; 3]) -> f32 {
+/// data whose real color is unknown. Treating that level as white keeps blown highlights neutral.
+pub fn neutral_clip_level(frame: &Frame, scale: f32, rel_exposure: f32, wb: [f32; 3]) -> f32 {
     (0..3)
-        .map(|c| (shortest.sat[c] - shortest.black[c]) * scale / rel_exposure * wb[c])
+        .map(|c| (frame.sat[c] - frame.black[c]) * scale / rel_exposure * wb[c])
         .fold(f32::MAX, f32::min)
 }
 
-/// Applies white balance to a CFA image (in place) and clamps it at `clip`.
-pub fn apply_white_balance(cfa: &mut [f32], width: usize, bayer: &Bayer, wb: [f32; 3], clip: f32) {
-    cfa.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
-        for (x, v) in row.iter_mut().enumerate() {
-            *v = (*v * wb[bayer.color(y, x)]).min(clip);
-        }
-    });
+/// Clamps a white-balanced CFA image at `clip` (in place).
+pub fn clip_highlights(cfa: &mut [f32], clip: f32) {
+    cfa.par_iter_mut().for_each(|v| *v = v.min(clip));
 }
 
 /// Matrix from white-balanced camera RGB to linear Rec.709, the way dcraw builds it: from the

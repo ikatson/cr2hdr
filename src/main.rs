@@ -5,8 +5,8 @@
 //!
 //! 1. [`frame`]: decode each file, measure its black level and clip point
 //! 2. [`exposure`]: sort the frames and measure their exposure ratios
-//! 3. [`merge`]: noise-weighted average of the unclipped frames, per 2x2 Bayer block
-//! 4. [`color`]: white balance, neutral highlight clip
+//! 3. [`merge`]: white-balanced, noise-weighted average of the unclipped frames, per 2x2 Bayer block
+//! 4. [`color`]: neutral highlight clip
 //! 5. [`demosaic`]: Bayer -> RGB
 //! 6. [`color`]: camera RGB -> linear Rec.709, [`orient`]: rotate, [`output`]: write the EXR
 //!
@@ -42,13 +42,11 @@ fn main() -> Result<()> {
         println!("  reference (1.0 = its clip level): {}, total span {:.1} EV", reference.name, (k[n - 1] / k[0]).log2());
     }
 
-    let mut cfa = merge::merge(&frames, &rel, scale);
+    let wb = color::white_balance(&reference.meta, args.wb.as_deref());
+    let mut cfa = merge::merge(&frames, &rel, scale, wb);
+    color::clip_highlights(&mut cfa, color::neutral_clip_level(&frames[0], scale, rel[0], wb));
     let area = ActiveArea::of(&frames[0].meta);
     let bayer = Bayer::of(&frames[0].meta);
-
-    let wb = color::white_balance(&reference.meta, args.wb.as_deref());
-    let clip = color::neutral_clip_level(&frames[0], scale, rel[0], wb);
-    color::apply_white_balance(&mut cfa, area.width, &bayer, wb, clip);
 
     let (mut img, w, h) = if args.half {
         demosaic::bin_2x2(&cfa, area.width, area.height, &bayer)

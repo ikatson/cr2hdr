@@ -1,19 +1,27 @@
 //! Ordering a bracket and finding each frame's exposure relative to the others.
 //!
-//! Ratios are measured from the images themselves (median of per-pixel ratios over pixels that are
-//! well exposed in both frames). EXIF is used for ordering and as a sanity check: cameras round
-//! shutter speeds (Canon's "1/125" is really 1/128), and the light may change during a bracket.
+//! Ratios are measured from the images themselves: the median of per-pixel ratios. EXIF is the
+//! starting guess and a sanity check: cameras round shutter speeds (Canon's "1/125" is really
+//! 1/128), and the light may change during a bracket.
+//!
+//! Pixels are selected by the brighter frame's value only. The brighter frame has little relative
+//! noise, so the selection is independent of the darker frame's noise, and since the median commutes
+//! with 1/x, the median ratio stays unbiased. Selecting on both frames ("above the noise in the dark
+//! one, below clip in the bright one") is biased: once the frames are ~5 stops apart, the only
+//! pixels passing both tests are the ones where noise happened to push the ratio down.
 
 use crate::frame::{ActiveArea, Frame};
 use anyhow::{bail, Result};
 use rayon::prelude::*;
 
-/// A pixel is used for measuring when it is above this fraction of clip in the darker frame...
-const MEASURE_MIN_LEVEL: f32 = 0.02;
-/// ...and below this fraction of clip in both frames.
-const MEASURE_MAX_LEVEL: f32 = 0.85;
+/// Use pixels below this fraction of clip in the brighter frame...
+const MEASURE_MAX_LEVEL: f32 = 0.80;
+/// ...whose expected signal in the darker frame is at least this many times its read noise.
+const MEASURE_MIN_SNR: f32 = 10.0;
 /// Fewer usable pixels than this and the measurement is not trusted.
 const MEASURE_MIN_PIXELS: usize = 2000;
+/// Each pass re-selects pixels using the previous pass's ratio.
+const MEASURE_PASSES: usize = 3;
 /// Warn when measurement and EXIF disagree by more than this many stops.
 const WARN_EV: f64 = 0.5;
 
@@ -41,7 +49,7 @@ pub fn relative_exposures(frames: &[Frame], exif_only: bool) -> Result<Vec<f64>>
     for i in 1..frames.len() {
         let (a, b) = (&frames[i - 1], &frames[i]);
         let exif = have_exif.then(|| b.exif.unwrap().index() / a.exif.unwrap().index());
-        let measured = if exif_only { None } else { measure_ratio(a, b) };
+        let measured = if exif_only { None } else { measure_ratio(a, b, exif) };
         let ratio = match (measured, exif) {
             (Some((r, pixels)), exif) => {
                 let r = r as f64;
@@ -69,27 +77,48 @@ pub fn relative_exposures(frames: &[Frame], exif_only: bool) -> Result<Vec<f64>>
     Ok(k)
 }
 
-/// Brightness ratio b / a and the number of pixels it was measured on, sampling every 3rd pixel.
-fn measure_ratio(a: &Frame, b: &Frame) -> Option<(f32, usize)> {
-    let area = ActiveArea::of(&a.meta);
-    let rows: Vec<usize> = (area.top..area.top + area.height).step_by(3).collect();
-    let mut ratios: Vec<f32> = rows
-        .par_iter()
-        .flat_map_iter(|&y| {
-            (area.left..area.left + area.width).step_by(3).filter_map(move |x| {
-                let c = a.color(y, x);
-                let usable = a.level(y, x, c) > MEASURE_MIN_LEVEL
-                    && a.level(y, x, c) < MEASURE_MAX_LEVEL
-                    && b.level(y, x, c) < MEASURE_MAX_LEVEL;
+/// Brightness ratio b / a (b the brighter frame) and the number of pixels it was measured on.
+/// `guess` (from EXIF) decides which pixels have enough signal in `a`; without one, a rough
+/// ratio of sums is used to start.
+fn measure_ratio(a: &Frame, b: &Frame, guess: Option<f64>) -> Option<(f32, usize)> {
+    let mut guess = match guess {
+        Some(g) => g as f32,
+        None => rough_ratio(a, b)?,
+    };
+    let mut result = None;
+    for _ in 0..MEASURE_PASSES {
+        let min_b_signal = guess * MEASURE_MIN_SNR * a.read_noise.max(1.0);
+        let mut ratios: Vec<f32> = sample(a)
+            .filter_map(|(y, x, c)| {
+                let usable = b.level(y, x, c) < MEASURE_MAX_LEVEL && b.signal(y, x, c) >= min_b_signal;
                 usable.then(|| b.signal(y, x, c) / a.signal(y, x, c))
             })
-        })
-        .collect();
-    if ratios.len() < MEASURE_MIN_PIXELS {
-        return None;
+            .collect();
+        if ratios.len() < MEASURE_MIN_PIXELS {
+            break;
+        }
+        guess = median(&mut ratios);
+        result = Some((guess, ratios.len()));
     }
-    let n = ratios.len();
-    Some((median(&mut ratios), n))
+    result
+}
+
+/// Starting guess without EXIF: sum of b / sum of a over pixels unclipped in b. Linear sums are
+/// not thrown off by a's noise, but moving objects can skew them; the passes above fix that.
+fn rough_ratio(a: &Frame, b: &Frame) -> Option<f32> {
+    let (sa, sb) = sample(a)
+        .filter(|&(y, x, c)| b.level(y, x, c) < MEASURE_MAX_LEVEL)
+        .map(|(y, x, c)| (a.signal(y, x, c) as f64, b.signal(y, x, c) as f64))
+        .reduce(|| (0.0, 0.0), |p, q| (p.0 + q.0, p.1 + q.1));
+    (sa > 0.0).then(|| (sb / sa) as f32)
+}
+
+/// Every 3rd pixel of every 3rd row of the active area, as (y, x, color).
+fn sample(a: &Frame) -> impl ParallelIterator<Item = (usize, usize, usize)> + '_ {
+    let area = ActiveArea::of(&a.meta);
+    (area.top..area.top + area.height).into_par_iter().step_by(3).flat_map_iter(move |y| {
+        (area.left..area.left + area.width).step_by(3).map(move |x| (y, x, a.color(y, x)))
+    })
 }
 
 fn median(v: &mut [f32]) -> f32 {
