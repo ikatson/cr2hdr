@@ -7,6 +7,8 @@ Camera raw files (CR2, and anything else [rawloader](https://crates.io/crates/ra
 
 No tone curve, no highlight reconstruction, no clamping of out-of-gamut colors: the EXR holds scene-linear values.
 
+Background, with a worked example on a real bracket: [From photons to nits](https://ikatson.github.io/cr2hdr/) (best viewed in Chrome or Edge on an HDR display).
+
 ## Install
 
 ```sh
